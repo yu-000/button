@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Button Click Website</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+        // Import Firebase libraries
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInWithCustomToken, onAuthStateChanged, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, setDoc, collection, query, where, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Tailwind CSS configuration
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                }
+            }
+        };
+        
+        // Global variables
+        const __app_id = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const __firebase_config = typeof __firebase_config !== 'undefined' ? __firebase_config : '{}';
+        const __initial_auth_token = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : undefined;
+
+        let db;
+        let auth;
+        let userId;
+        let isAuthReady = false;
+
+        const TOTAL_BUTTONS = 200000;
+        const INITIAL_LOAD = 100;
+        const SCROLL_LOAD = 50;
+
+        let lastDoc;
+        let buttonStates = {};
+        let userHasClickedToday = false;
+        
+        // Get HTML elements
+        const emailInput = document.getElementById('email-input');
+        const loginButton = document.getElementById('login-button');
+        const contentDiv = document.getElementById('content');
+        const buttonContainer = document.getElementById('button-container');
+        const messageDiv = document.getElementById('message');
+        const loadingDiv = document.getElementById('loading-spinner');
+        const loader = document.getElementById('loader');
+
+        // Initialize Firebase
+        const firebaseConfig = JSON.parse(__firebase_config);
+        const app = initializeApp(firebaseConfig);
+        db = getFirestore(app);
+        auth = getAuth(app);
+
+        // Monitor authentication state
+        onAuthStateChanged(auth, async (user) => {
+            if (user) {
+                userId = user.uid;
+                console.log("Authenticated with user ID:", userId);
+                await initializeApplication();
+            } else {
+                console.log("Signed out or anonymous user.");
+                userId = null;
+                messageDiv.textContent = 'Please sign in.';
+                hideLoading();
+            }
+            isAuthReady = true;
+        });
+
+        // Sign in with custom token
+        const signIn = async () => {
+            try {
+                showLoading();
+                if (__initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (error) {
+                console.error("Firebase authentication error:", error);
+                messageDiv.textContent = `Authentication error: ${error.message}`;
+            }
+        };
+
+        // Initialize application and load data
+        const initializeApplication = async () => {
+            try {
+                showLoading();
+                messageDiv.textContent = '';
+                
+                // Check if the user has clicked a button today
+                await checkUserClickStatus();
+                
+                // Load button states from the database
+                await loadButtonStates();
+                
+                // Display the first 100 buttons
+                renderButtons(0, INITIAL_LOAD);
+
+                // Set up scroll event listener
+                window.addEventListener('scroll', handleScroll);
+                hideLoading();
+
+            } catch (error) {
+                console.error("Error during application initialization:", error);
+                messageDiv.textContent = `Error loading data: ${error.message}`;
+                hideLoading();
+            }
+        };
+
+        // Check the user's daily click status
+        const checkUserClickStatus = async () => {
+            const userRef = doc(db, `artifacts/${__app_id}/users/${userId}/daily_clicks`, new Date().toISOString().slice(0, 10));
+            const userSnap = await getDoc(userRef);
+            if (userSnap.exists()) {
+                userHasClickedToday = true;
+                messageDiv.textContent = 'You have already clicked a button today.';
+                console.log("User has already clicked a button today.");
+            } else {
+                userHasClickedToday = false;
+                console.log("User has not clicked a button today.");
+            }
+        };
+        
+        // Load button states from Firestore
+        const loadButtonStates = async () => {
+            const q = query(collection(db, `artifacts/${__app_id}/public/data/button_states`));
+            const querySnapshot = await getDocs(q);
+            querySnapshot.forEach((doc) => {
+                const data = doc.data();
+                Object.assign(buttonStates, data.buttons);
+            });
+        };
+
+        // Render buttons
+        const renderButtons = (start, count) => {
+            for (let i = start; i < start + count; i++) {
+                if (i >= TOTAL_BUTTONS) break;
+                const button = createButton(i);
+                buttonContainer.appendChild(button);
+            }
+        };
+
+        // Create a button element
+        const createButton = (index) => {
+            const button = document.createElement('button');
+            button.className = 'w-16 h-16 sm:w-20 sm:h-20 md:w-24 md:h-24 m-2 flex items-center justify-center rounded-lg shadow-lg font-bold text-white transition-all duration-200';
+            button.textContent = index + 1;
+            button.dataset.index = index;
+            
+            // Check button state
+            if (buttonStates[index]) {
+                disableButton(button);
+            } else {
+                button.classList.add('bg-blue-500', 'hover:bg-blue-600');
+                button.addEventListener('click', handleButtonClick);
+            }
+            return button;
+        };
+
+        // Button click event handler
+        const handleButtonClick = async (event) => {
+            if (!userId) {
+                messageDiv.textContent = 'Please sign in.';
+                return;
+            }
+
+            if (userHasClickedToday) {
+                messageDiv.textContent = 'You have already clicked a button today.';
+                return;
+            }
+
+            const button = event.target;
+            const buttonIndex = parseInt(button.dataset.index);
+
+            // Update database
+            try {
+                showLoading();
+                const docRef = doc(db, `artifacts/${__app_id}/public/data/button_states`, 'all_buttons');
+                
+                // Use a transaction for atomic update
+                await setDoc(docRef, {
+                    buttons: {
+                        [buttonIndex]: true
+                    }
+                }, { merge: true });
+
+                // Record user's click status
+                const userDocRef = doc(db, `artifacts/${__app_id}/users/${userId}/daily_clicks`, new Date().toISOString().slice(0, 10));
+                await setDoc(userDocRef, { clicked: true, buttonIndex: buttonIndex });
+                userHasClickedToday = true;
+
+                // Update UI
+                disableButton(button);
+                buttonStates[buttonIndex] = true;
+                messageDiv.textContent = `You clicked button #${buttonIndex + 1}!`;
+
+            } catch (error) {
+                console.error("Error during button click:", error);
+                messageDiv.textContent = `Failed to update button: ${error.message}`;
+            } finally {
+                hideLoading();
+            }
+        };
+
+        // Disable a button
+        const disableButton = (button) => {
+            button.classList.remove('bg-blue-500', 'hover:bg-blue-600');
+            button.classList.add('bg-gray-400', 'cursor-not-allowed');
+            button.removeEventListener('click', handleButtonClick);
+        };
+
+        // Load more buttons on scroll
+        const handleScroll = () => {
+            if ((window.innerHeight + window.scrollY) >= (document.body.offsetHeight - 500) && lastDoc !== null) {
+                const currentButtonCount = buttonContainer.children.length;
+                if (currentButtonCount >= TOTAL_BUTTONS) {
+                    console.log("All buttons have been loaded.");
+                    window.removeEventListener('scroll', handleScroll);
+                    return;
+                }
+                const newButtonsToLoad = Math.min(SCROLL_LOAD, TOTAL_BUTTONS - currentButtonCount);
+                renderButtons(currentButtonCount, newButtonsToLoad);
+            }
+        };
+
+        // Show loading spinner
+        const showLoading = () => {
+            loadingDiv.classList.remove('hidden');
+        };
+
+        // Hide loading spinner
+        const hideLoading = () => {
+            loadingDiv.classList.add('hidden');
+        };
+        
+        // Attempt to sign in after page load
+        window.addEventListener('load', signIn);
+        
+    </script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        .container {
+            max-width: 1200px;
+        }
+        #button-container {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
+            gap: 1rem;
+            justify-items: center;
+        }
+        @media (min-width: 640px) {
+            #button-container {
+                grid-template-columns: repeat(auto-fill, minmax(80px, 1fr));
+            }
+        }
+        @media (min-width: 768px) {
+            #button-container {
+                grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+            }
+        }
+    </style>
+</head>
+<body class="bg-gray-100 text-gray-800 p-4">
+    <div class="container mx-auto">
+        <!-- Header -->
+        <header class="text-center my-8">
+            <h1 class="text-4xl sm:text-5xl font-extrabold text-blue-600">Button Click Website</h1>
+            <p class="mt-2 text-lg text-gray-600">Click a button once per day.</p>
+        </header>
+
+        <!-- Message and loading spinner -->
+        <div class="flex flex-col items-center my-4">
+            <p id="message" class="text-lg font-medium text-red-500"></p>
+            <div id="loading-spinner" class="hidden my-4">
+                <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div>
+            </div>
+        </div>
+
+        <!-- Button container -->
+        <div id="button-container" class="grid grid-cols-5 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10 xl:grid-cols-12 justify-items-center">
+            <!-- Buttons will be inserted here by JavaScript -->
+        </div>
+        
+        <!-- Loading more buttons indicator -->
+        <div id="loader" class="text-center my-8 hidden">
+            <p class="text-gray-500">Loading more...</p>
+            <div class="animate-pulse w-full h-2 bg-gray-300 rounded-full mt-2"></div>
+        </div>
+    </div>
+</body>
+</html>
